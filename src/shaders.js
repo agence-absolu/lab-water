@@ -202,15 +202,15 @@ export const poolFragment = /* glsl */ `
   }
 
   // Fond de la piscine : carrelage, caustiques déformées par les vagues,
-  // ombre douce sous le glaçon.
+  // ombre légère sous le logo en verre.
   vec3 poolFloor(vec2 xz) {
     vec3 c = tiles(xz);
     vec3 n = surfaceNormal(xz + SUN_DIR.xz * 0.3);
     float k = caustic(xz * 0.55 + n.xz * 0.6, uTime * 0.45);
     float presence = 1.0 - uMelt;
     float shade = smoothstep(0.08, -0.02, logoDistance(xz - SUN_DIR.xz * 0.12)) * presence;
-    c *= 1.0 - 0.22 * shade;
-    c += vec3(0.85, 0.95, 1.0) * k * (0.55 - 0.3 * shade);
+    c *= 1.0 - 0.08 * shade; // le verre ne fait qu'une ombre légère
+    c += vec3(0.85, 0.95, 1.0) * k * 0.5;
     return c;
   }
 
@@ -220,33 +220,46 @@ export const poolFragment = /* glsl */ `
     return mix(c, DEEP, 1.0 - exp(-t * 0.35));
   }
 
+  // Carrelage éclairé tel qu'on le voit à travers le verre.
+  vec3 litTiles(vec2 xz) {
+    return tiles(xz) + vec3(0.85, 0.95, 1.0) * caustic(xz * 0.55, uTime * 0.45) * 0.45;
+  }
+
+  // Le logo en verre : transparent, il dévie le carrelage selon l'épaisseur
+  // traversée, décompose légèrement la lumière et brille sur ses arêtes.
   vec3 shadeIce(vec3 p, vec3 rd) {
     vec3 n = iceNormal(p);
     float facing = max(dot(n, -rd), 0.0);
-    float fresnel = 0.06 + 0.94 * pow(1.0 - facing, 4.0);
-
-    // Ce qu'on voit à travers : le carrelage, dévié, adouci (la glace diffuse)
-    // et voilé par l'épaisseur.
-    vec3 rt = refract(rd, n, 0.72);
-    float thick = (p.y + POOL_DEPTH) / max(-rt.y, 0.25);
-    vec3 behind = mix(tiles(p.xz + rt.xz * thick), TILE, 0.6);
-    behind *= exp(-thick * vec3(1.4, 0.6, 0.3));
-
-    // Glace laiteuse, marbrée de voiles plus blancs (bulles d'air prises dedans).
-    float cloud = noise(p.xz * 8.0 + p.y * 6.0) * 0.65 + noise(p.xz * 26.0 - p.y * 9.0) * 0.35;
-    vec3 frost = vec3(0.88, 0.95, 1.0);
-    vec3 c = mix(behind, frost, 0.4 + 0.35 * cloud * (1.0 - uMelt * 0.6));
-
-    // Faces éclairées d'en haut, flancs plus sombres : on lit le volume.
-    c *= 0.74 + 0.4 * max(dot(n, normalize(SUN_DIR)), 0.0);
-    // Arêtes : là où la normale bascule entre le dessus et le flanc, la glace brille.
-    float edge = smoothstep(0.12, 0.45, n.y) * smoothstep(0.97, 0.7, n.y);
-    c += vec3(0.95, 0.98, 1.0) * edge * 0.55;
-    // Caustiques sur le dessus.
-    c += vec3(0.8, 0.92, 1.0) * caustic(p.xz * 0.55, uTime * 0.45) * 0.35 * max(n.y, 0.0);
-    // Reflet de l'eau autour.
+    float fresnel = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
     vec3 r = reflect(rd, n);
-    c = mix(c, mix(DEEP, vec3(0.85, 0.93, 1.0), clamp(r.y * 0.5 + 0.5, 0.0, 1.0)), fresnel * 0.7);
+
+    // Réfraction par canal (dispersion) : chaque couleur est déviée un peu différemment.
+    vec3 behind;
+    float thick = 0.0;
+    for (int i = 0; i < 3; i++) {
+      vec3 rt = refract(rd, n, 0.70 + 0.025 * float(i));
+      // Réflexion totale interne : on voit alors l'eau reflétée dans le verre.
+      if (dot(rt, rt) < 1e-4) rt = r * vec3(1.0, -1.0, 1.0);
+      float t = (p.y + POOL_DEPTH) / max(-rt.y, 0.2);
+      behind[i] = litTiles(p.xz + rt.xz * t * 1.4)[i];
+      thick += t / 3.0;
+    }
+    // Teinte de verre très légère, plus marquée dans l'épaisseur.
+    vec3 c = behind * exp(-thick * vec3(0.5, 0.2, 0.08));
+
+    // Volume : les flancs rasants s'assombrissent un peu, comme au bord d'un verre épais.
+    c *= 0.95 + 0.1 * max(dot(n, normalize(SUN_DIR)), 0.0);
+    c *= 1.0 - 0.3 * smoothstep(0.55, 0.95, 1.0 - facing);
+
+    // Reflets : l'eau claire au-dessus, l'eau profonde en dessous, et un éclat de soleil.
+    vec3 refl = mix(DEEP, vec3(0.9, 0.96, 1.0), clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
+    c = mix(c, refl, fresnel);
+    // Éclat net : sur une face plane, un reflet large blanchirait des lettres entières.
+    c += vec3(1.0, 0.98, 0.94) * pow(max(dot(r, normalize(SUN_DIR)), 0.0), 1500.0) * 0.8;
+
+    // Arêtes : là où la normale bascule entre le dessus et le flanc, le verre brille.
+    float edge = smoothstep(0.12, 0.45, n.y) * smoothstep(0.97, 0.7, n.y);
+    c += vec3(0.95, 0.98, 1.0) * edge * 0.5;
     return c;
   }
 
